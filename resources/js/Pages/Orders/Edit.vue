@@ -6,7 +6,7 @@ import SetPicker from '@/Components/Orders/SetPicker.vue';
 import { useOrderSets } from '@/composables/useOrderSets';
 import { linesFromOrderItems } from '@/utils/orderSets';
 import { Head, Link, useForm } from '@inertiajs/vue3';
-import { computed } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 
 const props = defineProps({
     order: Object,
@@ -83,27 +83,86 @@ const total = computed(() => {
     return subtotal.value - discountAmount.value + parseFloat(form.tax || 0) + parseFloat(form.shipping || 0);
 });
 
-const addItem = () => {
-    form.items.push({
-        id: null,
-        product_id: '',
-        quantity: 1,
-        unit_price: 0,
-    });
+// Product search (same filter as the create-order form)
+const searchQuery = ref('');
+const showDropdown = ref(false);
+const searchBox = ref(null);
+const selectedProduct = ref(null);
+const quantity = ref(1);
+
+// In-stock products, plus any whose stock this order already holds
+const availableProducts = computed(() => {
+    return props.products
+        .filter(p => p.stock > 0 || heldStock[p.id] > 0)
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+});
+
+const filteredProducts = computed(() => {
+    const query = searchQuery.value.trim().toLowerCase();
+    if (!query) return availableProducts.value;
+
+    return availableProducts.value.filter(product =>
+        product.name.toLowerCase().includes(query) ||
+        product.sku.toLowerCase().includes(query)
+    );
+});
+
+const selectProduct = (product) => {
+    selectedProduct.value = product.id;
+    searchQuery.value = `${product.name} (${product.sku})`;
+    showDropdown.value = false;
 };
+
+const onSearchInput = () => {
+    // Typing again discards a previous pick, so Add never adds a product the box no longer shows
+    selectedProduct.value = null;
+    showDropdown.value = true;
+};
+
+const handleClickOutside = (event) => {
+    if (searchBox.value && !searchBox.value.contains(event.target)) {
+        showDropdown.value = false;
+    }
+};
+
+onMounted(() => document.addEventListener('click', handleClickOutside));
+onBeforeUnmount(() => document.removeEventListener('click', handleClickOutside));
+
+const addItem = () => {
+    if (!selectedProduct.value || quantity.value < 1) return;
+
+    const product = props.products.find(p => p.id === selectedProduct.value);
+    if (!product) return;
+
+    const existing = form.items.find(item => item.product_id === product.id);
+    if (existing) {
+        existing.quantity += quantity.value;
+    } else {
+        form.items.push({
+            id: null,
+            product_id: product.id,
+            quantity: quantity.value,
+            unit_price: parseFloat(product.price),
+        });
+    }
+
+    selectedProduct.value = null;
+    searchQuery.value = '';
+    quantity.value = 1;
+};
+
+// Names for the item rows; order items cover products that are no longer active
+const productLabels = computed(() => {
+    const labels = {};
+    props.order.items.forEach(item => {
+        if (item.product_id) labels[item.product_id] = { name: item.product_name, sku: item.sku };
+    });
+    props.products.forEach(p => { labels[p.id] = { name: p.name, sku: p.sku }; });
+    return labels;
+});
 
 const removeItem = (index) => {
     form.items.splice(index, 1);
-};
-
-const updateItemPrice = (index) => {
-    const item = form.items[index];
-    if (item.product_id) {
-        const product = props.products.find(p => p.id === item.product_id);
-        if (product) {
-            item.unit_price = parseFloat(product.price);
-        }
-    }
 };
 
 const getProductStock = (productId) => {
@@ -207,13 +266,76 @@ const getProductStock = (productId) => {
 
                                 <OrderItemTabs>
                                     <template #products>
-                                        <button
-                                            type="button"
-                                            @click="addItem"
-                                            class="w-full sm:w-auto min-h-[44px] px-4 py-2 bg-primary-500 hover:bg-primary-600 text-white text-sm font-medium rounded-lg transition"
-                                        >
-                                            Add Item
-                                        </button>
+                                        <!-- Add Item Form -->
+                                        <div class="p-4 bg-gray-50 dark:bg-dark-bg border border-gray-200 dark:border-dark-border rounded-lg">
+                                            <div class="grid grid-cols-1 md:grid-cols-12 gap-3">
+                                                <div class="md:col-span-7">
+                                                    <label for="product-search" class="block text-sm font-medium text-gray-600 dark:text-gray-300 mb-1">
+                                                        Select Product
+                                                    </label>
+                                                    <div ref="searchBox" class="relative">
+                                                        <input
+                                                            id="product-search"
+                                                            type="text"
+                                                            v-model="searchQuery"
+                                                            @focus="showDropdown = true"
+                                                            @input="onSearchInput"
+                                                            @keydown.esc="showDropdown = false"
+                                                            @keydown.enter.prevent="filteredProducts.length === 1 && selectProduct(filteredProducts[0])"
+                                                            placeholder="Search product by name or SKU..."
+                                                            autocomplete="off"
+                                                            class="block w-full rounded-md bg-white dark:bg-dark-card border-gray-200 dark:border-dark-border text-gray-900 dark:text-gray-100 shadow-sm focus:border-primary-400 focus:ring-primary-400"
+                                                        />
+
+                                                        <div
+                                                            v-if="showDropdown"
+                                                            class="absolute z-50 mt-1 w-full max-h-60 overflow-y-auto bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-md shadow-lg"
+                                                        >
+                                                            <div
+                                                                v-for="product in filteredProducts"
+                                                                :key="product.id"
+                                                                @click="selectProduct(product)"
+                                                                class="px-3 py-2 cursor-pointer hover:bg-gray-100 dark:hover:bg-dark-bg transition"
+                                                            >
+                                                                <div class="text-sm font-medium text-gray-900 dark:text-gray-100">
+                                                                    {{ product.name }}
+                                                                </div>
+                                                                <div class="text-xs text-gray-500 dark:text-gray-400">
+                                                                    SKU: {{ product.sku }} | Stock: {{ product.stock }}<template v-if="heldStock[product.id]"> (+{{ heldStock[product.id] }} in this order)</template> | ${{ product.price }}
+                                                                </div>
+                                                            </div>
+                                                            <p v-if="!filteredProducts.length" class="px-3 py-4 text-center text-sm text-gray-500 dark:text-gray-400">
+                                                                No products found
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                <div class="md:col-span-3">
+                                                    <label for="add-quantity" class="block text-sm font-medium text-gray-600 dark:text-gray-300 mb-1">
+                                                        Quantity
+                                                    </label>
+                                                    <input
+                                                        id="add-quantity"
+                                                        v-model.number="quantity"
+                                                        type="number"
+                                                        min="1"
+                                                        class="block w-full rounded-md bg-white dark:bg-dark-card border-gray-200 dark:border-dark-border text-gray-900 dark:text-gray-100 shadow-sm focus:border-primary-400 focus:ring-primary-400"
+                                                    />
+                                                </div>
+
+                                                <div class="md:col-span-2 flex items-end">
+                                                    <button
+                                                        type="button"
+                                                        @click="addItem"
+                                                        :disabled="!selectedProduct"
+                                                        class="w-full min-h-[44px] px-4 py-2 bg-primary-400 text-white rounded-md hover:bg-primary-500 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                                                    >
+                                                        Add
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
                                     </template>
                                     <template #sets>
                                         <SetPicker
@@ -242,14 +364,7 @@ const getProductStock = (productId) => {
                                     <svg class="w-16 h-16 text-gray-400 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
                                     </svg>
-                                    <p class="text-gray-500 dark:text-gray-400 mb-4">No items in this order</p>
-                                    <button
-                                        type="button"
-                                        @click="addItem"
-                                        class="px-4 py-2 bg-primary-500 hover:bg-primary-600 text-white font-medium rounded-lg transition"
-                                    >
-                                        Add First Item
-                                    </button>
+                                    <p class="text-gray-500 dark:text-gray-400">No items in this order. Search for a product above to add one.</p>
                                 </div>
 
                                 <div v-else-if="form.items.length" class="space-y-4">
@@ -261,21 +376,17 @@ const getProductStock = (productId) => {
                                         <div class="grid grid-cols-1 md:grid-cols-12 gap-4">
                                             <!-- Product Selection -->
                                             <div class="md:col-span-5">
-                                                <label :for="`product-${index}`" class="block text-sm font-medium text-gray-600 dark:text-gray-300 mb-1">
-                                                    Product <span class="text-red-500">*</span>
+                                                <label class="block text-sm font-medium text-gray-600 dark:text-gray-300 mb-1">
+                                                    Product
                                                 </label>
-                                                <select
-                                                    :id="`product-${index}`"
-                                                    v-model="item.product_id"
-                                                    @change="updateItemPrice(index)"
-                                                    class="block w-full rounded-md bg-white dark:bg-dark-card border-gray-200 dark:border-dark-border text-gray-900 dark:text-gray-100 shadow-sm focus:border-primary-400 focus:ring-primary-400 text-sm"
-                                                    required
-                                                >
-                                                    <option value="">Select a product</option>
-                                                    <option v-for="product in products" :key="product.id" :value="product.id">
-                                                        {{ product.name }} ({{ product.sku }}) - Stock: {{ product.stock }}
-                                                    </option>
-                                                </select>
+                                                <div :id="`product-${index}`" class="text-sm">
+                                                    <p class="font-medium text-gray-900 dark:text-gray-100 break-words">
+                                                        {{ productLabels[item.product_id]?.name ?? 'Unknown product' }}
+                                                    </p>
+                                                    <p class="text-xs text-gray-500 dark:text-gray-400">
+                                                        SKU: {{ productLabels[item.product_id]?.sku ?? '-' }}
+                                                    </p>
+                                                </div>
                                                 <p v-if="form.errors[`items.${index}.product_id`]" class="mt-1 text-xs text-red-400">
                                                     {{ form.errors[`items.${index}.product_id`] }}
                                                 </p>
