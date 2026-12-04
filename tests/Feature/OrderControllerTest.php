@@ -347,6 +347,28 @@ class OrderControllerTest extends TestCase
         $this->assertEquals($initialStock - 2, $this->product->stock);
     }
 
+    public function test_order_can_be_created_after_deleting_the_latest_order_of_the_day(): void
+    {
+        $prefix = 'ORD-' . now()->format('Ymd') . '-';
+        $this->createOrder(['order_number' => $prefix . '0001']);
+        $this->createOrder(['order_number' => $prefix . '0002'])->delete();
+
+        $response = $this->actingAs($this->admin)->post(route('orders.store'), [
+            'customer_name' => 'Recreated Customer',
+            'status' => 'pending',
+            'order_date' => now()->format('Y-m-d'),
+            'items' => [
+                ['product_id' => $this->product->id, 'quantity' => 1, 'unit_price' => 99.99],
+            ],
+        ]);
+
+        $response->assertRedirect(route('orders.index'));
+        $this->assertDatabaseHas('orders', [
+            'customer_name' => 'Recreated Customer',
+            'order_number' => $prefix . '0003',
+        ]);
+    }
+
     public function test_member_can_create_order(): void
     {
         $orderData = [

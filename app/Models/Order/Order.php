@@ -240,8 +240,10 @@ class Order extends Model
         $prefix = 'ORD-';
         $date = now()->format('Ymd');
 
-        // Get the last order number for today
-        $lastOrder = static::where('order_number', 'like', $prefix . $date . '%')
+        // Get the last order number for today. Soft-deleted orders still hold
+        // their number under the unique index, so they must be counted too.
+        $lastOrder = static::withTrashed()
+            ->where('order_number', 'like', $prefix . $date . '%')
             ->orderBy('order_number', 'desc')
             ->first();
 
